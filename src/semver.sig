@@ -53,7 +53,7 @@ sig
      hyphen ranges `1.2.3 - 2.3.4`, space-separated intersections, and
      `||` unions. Whitespace may follow an operator. A descriptor obeys the
      same number and identifier rules as `parse`, and only a full version may
-     carry a prerelease or build. *)
+     carry a prerelease. Build metadata is checked, then ignored. *)
   val parseRange    : string -> range option
   val parseRangeExn : string -> range
 

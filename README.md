@@ -13,7 +13,7 @@ byte-identically under both [MLton](http://mlton.org/) and
 
 ## Status
 
-- 252 assertions, green on MLton and Poly/ML with byte-identical output.
+- 263 assertions, green on MLton and Poly/ML with byte-identical output.
 - Basis-library only; deterministic across compilers.
 - Numeric version fields are bounded to the portable signed-32-bit range and
   rejected gracefully beyond it, so an oversized version parses identically on
@@ -173,7 +173,7 @@ val maxSatisfying : version list * range -> version option
   versions and `x`/`X`/`*` wildcards, and whitespace after an operator
   (`>= 1.2.3`). Their numbers and identifiers follow the same rules as in
   `parse`, a field may not be empty, and only a full version may carry a
-  prerelease or build; anything else makes `parseRange` return `NONE`.
+  prerelease (build metadata is checked, then ignored); anything else makes `parseRange` return `NONE`.
 - **Computed upper bounds exclude their own prereleases.** As in node-semver,
   the `<2.0.0` that `^1.2.3` expands to is really `<2.0.0-0`, so
   `>=2.0.0-alpha ^1.0.0` does not match `2.0.0-alpha`. A bound you write out in

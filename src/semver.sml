@@ -237,8 +237,8 @@ struct
         else raise Semver ("bad prerelease or build identifier: " ^ raw0)
       val fields = String.fields (fn c => c = #".") core
       val () =
-        if (null pre andalso null build) orelse List.length fields = 3 then ()
-        else raise Semver ("prerelease or build on a partial version: " ^ raw0)
+        if null pre orelse List.length fields = 3 then ()
+        else raise Semver ("prerelease on a partial version: " ^ raw0)
       fun toPart s =
         if s = "x" orelse s = "X" orelse s = "*" then Wild
         else if allDigits s andalso not (hasLeadingZero s) then
