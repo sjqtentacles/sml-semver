@@ -20,12 +20,12 @@ struct
      63-bit here). Goes through `IntInf` and returns NONE when the value exceeds
      that range, rather than raising `Overflow` under MLton on an oversized
      version number. *)
-  local val maxNat : IntInf.int = 2147483647 (* 2^31 - 1 *) in
-    fun natFromDigits s =
-      case IntInf.fromString s of
-          SOME n => if n >= 0 andalso n <= maxNat then SOME (IntInf.toInt n) else NONE
-        | NONE   => NONE
-  end
+  val maxNat = 2147483647 (* 2^31 - 1 *)
+  fun natFromDigits s =
+    case IntInf.fromString s of
+        SOME n => if n >= 0 andalso n <= IntInf.fromInt maxNat
+                  then SOME (IntInf.toInt n) else NONE
+      | NONE   => NONE
 
   (* ---- version parsing (CharParsec grammar) --------------------------- *)
 
@@ -171,6 +171,27 @@ struct
   fun mkVer (mj, mn, pt, pre) =
     { major = mj, minor = mn, patch = pt, prerelease = pre, build = [] }
 
+  (* any release, and nothing at all (node-semver's `<0.0.0-0`) *)
+  val any  = (GTE, mkVer (0, 0, 0, []))
+  val none = (LT,  mkVer (0, 0, 0, ["0"]))
+
+  (* The first version past every X.*.*, X.Y.* or X.Y.Z. A field at `maxNat`
+     carries into the one before it; NONE when nothing lies beyond. *)
+  fun nextMajor mj =
+    if mj >= maxNat then NONE else SOME (mj + 1, 0, 0)
+  fun nextMinor (mj, mn) =
+    if mn >= maxNat then nextMajor mj else SOME (mj, mn + 1, 0)
+  fun nextPatch (mj, mn, pt) =
+    if pt >= maxNat then nextMinor (mj, mn) else SOME (mj, mn, pt + 1)
+
+  (* Exclusive upper bound. As in node-semver the bound is `X.Y.Z-0`, the lowest
+     prerelease, so that prereleases of the bound itself are excluded too. *)
+  fun below NONE = any
+    | below (SOME (mj, mn, pt)) = (LT, mkVer (mj, mn, pt, ["0"]))
+
+  fun from NONE = none
+    | from (SOME (mj, mn, pt)) = (GTE, mkVer (mj, mn, pt, []))
+
   fun partNum Wild = 0
     | partNum (Num n) = n
 
@@ -182,7 +203,17 @@ struct
               String.extract (s, i + 1, NONE))
     | NONE => NONE
 
-  (* parse a (possibly partial, possibly wildcard) version descriptor *)
+  (* the identifier rules `parse` enforces through its grammar *)
+  fun hasLeadingZero s = String.size s > 1 andalso String.sub (s, 0) = #"0"
+  fun isBuildIdent s =
+    s <> "" andalso
+    List.all (fn c => Char.isAlphaNum c orelse c = #"-") (String.explode s)
+  fun isPreIdent s =
+    isBuildIdent s andalso not (allDigits s andalso hasLeadingZero s)
+
+  (* Parse a (possibly partial, possibly wildcard) version descriptor. In the
+     result every part after a wildcard is a wildcard, and a prerelease is kept
+     only on a full version. *)
   fun parsePartial raw0 =
     let
       val raw =
@@ -199,24 +230,31 @@ struct
       val (core, pre) =
         case splitFirst #"-" beforeBuild of
           SOME (a, b) =>
-            if b = "" then raise Semver "empty prerelease"
-            else (a, String.fields (fn c => c = #".") b)
+            (a, String.fields (fn c => c = #".") b)
         | NONE => (beforeBuild, [])
+      val () =
+        if List.all isPreIdent pre andalso List.all isBuildIdent build then ()
+        else raise Semver ("bad prerelease or build identifier: " ^ raw0)
       val fields = String.fields (fn c => c = #".") core
-      fun toPart "" = Wild
-        | toPart s =
-            if s = "x" orelse s = "X" orelse s = "*" then Wild
-            else if List.all Char.isDigit (String.explode s) then
-              (case natFromDigits s of
-                 SOME n => Num n
-               | NONE => raise Semver ("number out of range: " ^ s))
-            else raise Semver ("bad version field: " ^ s)
+      val () =
+        if null pre orelse List.length fields = 3 then ()
+        else raise Semver ("prerelease on a partial version: " ^ raw0)
+      fun toPart s =
+        if s = "x" orelse s = "X" orelse s = "*" then Wild
+        else if allDigits s andalso not (hasLeadingZero s) then
+          (case natFromDigits s of
+             SOME n => Num n
+           | NONE => raise Semver ("number out of range: " ^ s))
+        else raise Semver ("bad version field: " ^ s)
       val (mj, mn, pt) =
         case fields of
           [a] => (toPart a, Wild, Wild)
         | [a, b] => (toPart a, toPart b, Wild)
         | [a, b, c] => (toPart a, toPart b, toPart c)
         | _ => raise Semver ("bad version descriptor: " ^ raw0)
+      val mn = if mj = Wild then Wild else mn
+      val pt = if mn = Wild then Wild else pt
+      val pre = if pt = Wild then [] else pre
     in
       { major = mj, minor = mn, patch = pt, pre = pre, build = build }
     end
@@ -224,15 +262,14 @@ struct
   (* bare / `=` descriptor: exact when fully specified, else an x-range. *)
   fun expandEq (p : partial) =
     case #major p of
-      Wild => [(GTE, mkVer (0, 0, 0, []))]
+      Wild => [any]
     | Num mj =>
         (case #minor p of
-           Wild => [(GTE, mkVer (mj, 0, 0, [])),
-                    (LT,  mkVer (mj + 1, 0, 0, []))]
+           Wild => [(GTE, mkVer (mj, 0, 0, [])), below (nextMajor mj)]
          | Num mn =>
              (case #patch p of
                 Wild => [(GTE, mkVer (mj, mn, 0, [])),
-                         (LT,  mkVer (mj, mn + 1, 0, []))]
+                         below (nextMinor (mj, mn))]
               | Num pt => [(EQ, mkVer (mj, mn, pt, #pre p))]))
 
   fun expandPrimitive (cop, p : partial) =
@@ -240,7 +277,7 @@ struct
       EQ => expandEq p
     | _ =>
         (case #major p of
-           Wild => [(GTE, mkVer (0, 0, 0, []))]
+           Wild => if cop = GT orelse cop = LT then [none] else [any]
          | Num mj =>
              let
                val minorWild = (#minor p = Wild)
@@ -250,20 +287,20 @@ struct
              in
                case cop of
                  GT =>
-                   if minorWild then [(GTE, mkVer (mj + 1, 0, 0, []))]
-                   else if patchWild then [(GTE, mkVer (mj, mn + 1, 0, []))]
+                   if minorWild then [from (nextMajor mj)]
+                   else if patchWild then [from (nextMinor (mj, mn))]
                    else [(GT, mkVer (mj, mn, pt, #pre p))]
                | GTE =>
                    if minorWild then [(GTE, mkVer (mj, 0, 0, []))]
                    else if patchWild then [(GTE, mkVer (mj, mn, 0, []))]
                    else [(GTE, mkVer (mj, mn, pt, #pre p))]
                | LT =>
-                   if minorWild then [(LT, mkVer (mj, 0, 0, []))]
-                   else if patchWild then [(LT, mkVer (mj, mn, 0, []))]
+                   if minorWild then [below (SOME (mj, 0, 0))]
+                   else if patchWild then [below (SOME (mj, mn, 0))]
                    else [(LT, mkVer (mj, mn, pt, #pre p))]
                | LTE =>
-                   if minorWild then [(LT, mkVer (mj + 1, 0, 0, []))]
-                   else if patchWild then [(LT, mkVer (mj, mn + 1, 0, []))]
+                   if minorWild then [below (nextMajor mj)]
+                   else if patchWild then [below (nextMinor (mj, mn))]
                    else [(LTE, mkVer (mj, mn, pt, #pre p))]
                | EQ => expandEq p (* unreachable *)
              end)
@@ -271,7 +308,7 @@ struct
   (* caret: allow changes that do not modify the left-most non-zero element. *)
   fun expandCaret (p : partial) =
     case #major p of
-      Wild => [(GTE, mkVer (0, 0, 0, []))]
+      Wild => [any]
     | Num mj =>
         let
           val minorWild = (#minor p = Wild)
@@ -280,22 +317,19 @@ struct
           val pt = partNum (#patch p)
           val lower = mkVer (mj, mn, pt, #pre p)
           val upper =
-            if mj > 0 then mkVer (mj + 1, 0, 0, [])
+            if mj > 0 orelse minorWild then nextMajor mj
             else (* major = 0 *)
-              if minorWild then mkVer (1, 0, 0, [])
-              else if mn > 0 then mkVer (0, mn + 1, 0, [])
-              else (* minor = 0 *)
-                if patchWild then mkVer (0, 1, 0, [])
-                else mkVer (0, 0, pt + 1, [])
+              if mn > 0 orelse patchWild then nextMinor (0, mn)
+              else nextPatch (0, 0, pt)
         in
-          [(GTE, lower), (LT, upper)]
+          [(GTE, lower), below upper]
         end
 
   (* tilde: allow patch-level changes if a minor is specified; minor-level
      changes otherwise. *)
   fun expandTilde (p : partial) =
     case #major p of
-      Wild => [(GTE, mkVer (0, 0, 0, []))]
+      Wild => [any]
     | Num mj =>
         let
           val minorWild = (#minor p = Wild)
@@ -303,15 +337,14 @@ struct
           val pt = partNum (#patch p)
           val lower = mkVer (mj, mn, pt, #pre p)
           val upper =
-            if minorWild then mkVer (mj + 1, 0, 0, [])
-            else mkVer (mj, mn + 1, 0, [])
+            if minorWild then nextMajor mj else nextMinor (mj, mn)
         in
-          [(GTE, lower), (LT, upper)]
+          [(GTE, lower), below upper]
         end
 
   fun expandHyphenLower (p : partial) =
     case #major p of
-      Wild => (GTE, mkVer (0, 0, 0, []))
+      Wild => any
     | Num mj =>
         if #minor p = Wild then (GTE, mkVer (mj, 0, 0, []))
         else if #patch p = Wild then (GTE, mkVer (mj, partNum (#minor p), 0, []))
@@ -319,17 +352,17 @@ struct
 
   fun expandHyphenUpper (p : partial) =
     case #major p of
-      Wild => (LT, mkVer (1000000000, 0, 0, [])) (* practically unbounded *)
+      Wild => any
     | Num mj =>
-        if #minor p = Wild then (LT, mkVer (mj + 1, 0, 0, []))
-        else if #patch p = Wild then (LT, mkVer (mj, partNum (#minor p) + 1, 0, []))
+        if #minor p = Wild then below (nextMajor mj)
+        else if #patch p = Wild then below (nextMinor (mj, partNum (#minor p)))
         else (LTE, mkVer (mj, partNum (#minor p), partNum (#patch p), #pre p))
 
   (* parse one whitespace-delimited simple range token into comparators *)
   fun parseSimple tok =
-    if tok = "" then [(GTE, mkVer (0, 0, 0, []))]
+    if tok = "" then [any]
     else if tok = "*" orelse tok = "x" orelse tok = "X" then
-      [(GTE, mkVer (0, 0, 0, []))]
+      [any]
     else
       let val c0 = String.sub (tok, 0) in
         if c0 = #"^" then expandCaret (parsePartial (String.extract (tok, 1, NONE)))
@@ -355,14 +388,23 @@ struct
 
   fun isSpace c = c = #" " orelse c = #"\t"
 
+  (* An operator may be separated from its version by whitespace (`>= 1.2.3`):
+     glue an operator that stands alone to the token after it. *)
+  fun isOperator t =
+    List.exists (fn oper => t = oper) ["^", "~", "~>", ">", ">=", "<", "<=", "="]
+  fun attachOperators (a :: b :: rest) =
+        if isOperator a then attachOperators (a ^ b :: rest)
+        else a :: attachOperators (b :: rest)
+    | attachOperators toks = toks
+
   (* parse a single conjunction clause (already split out of a `||` union) *)
   fun parseClause section =
-    let val toks = String.tokens isSpace section in
+    let val toks = attachOperators (String.tokens isSpace section) in
       case toks of
         [a, "-", b] =>
           [expandHyphenLower (parsePartial a),
            expandHyphenUpper (parsePartial b)]
-      | [] => [(GTE, mkVer (0, 0, 0, []))]
+      | [] => [any]
       | _ =>
           if List.exists (fn t => t = "-") toks then
             raise Semver "malformed hyphen range"

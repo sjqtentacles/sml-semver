@@ -51,7 +51,9 @@ sig
      Supports: `^1.2.3`, `~1.2`, `>=1.0.0`, `>1`, `<2.0.0`, `<=1.2`,
      `=1.2.3`, `1.x` / `1.2.*` x-ranges, `*` (any), the empty string (any),
      hyphen ranges `1.2.3 - 2.3.4`, space-separated intersections, and
-     `||` unions. *)
+     `||` unions. Whitespace may follow an operator. A descriptor obeys the
+     same number and identifier rules as `parse`, and only a full version may
+     carry a prerelease. Build metadata is checked, then ignored. *)
   val parseRange    : string -> range option
   val parseRangeExn : string -> range
 

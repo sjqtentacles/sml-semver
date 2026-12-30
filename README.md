@@ -13,7 +13,7 @@ byte-identically under both [MLton](http://mlton.org/) and
 
 ## Status
 
-- 169 assertions, green on MLton and Poly/ML with byte-identical output.
+- 263 assertions, green on MLton and Poly/ML with byte-identical output.
 - Basis-library only; deterministic across compilers.
 - Numeric version fields are bounded to the portable signed-32-bit range and
   rejected gracefully beyond it, so an oversized version parses identically on
@@ -158,6 +158,7 @@ val maxSatisfying : version list * range -> version option
 | `~1.2` / `~1` | `>=1.2.0 <1.3.0` / `>=1.0.0 <2.0.0` |
 | `1.x` / `1.2.*` | `>=1.0.0 <2.0.0` / `>=1.2.0 <1.3.0` |
 | `*` / `` (empty) | any release |
+| `>*` / `<*` | nothing |
 | `1.2.3 - 2.3.4` | `>=1.2.3 <=2.3.4` |
 | `1.2.3 - 2.3` | `>=1.2.3 <2.4.0` |
 | `>=1.0.0 <2.0.0` | space-separated intersection (all must hold) |
@@ -169,7 +170,14 @@ val maxSatisfying : version list * range -> version option
   (three numeric identifiers, no leading zeros, dot-separated
   prerelease/build identifiers from `[0-9A-Za-z-]`), tolerating only an
   optional leading `v`. Range descriptors additionally accept partial
-  versions and `x`/`X`/`*` wildcards.
+  versions and `x`/`X`/`*` wildcards, and whitespace after an operator
+  (`>= 1.2.3`). Their numbers and identifiers follow the same rules as in
+  `parse`, a field may not be empty, and only a full version may carry a
+  prerelease (build metadata is checked, then ignored); anything else makes `parseRange` return `NONE`.
+- **Computed upper bounds exclude their own prereleases.** As in node-semver,
+  the `<2.0.0` that `^1.2.3` expands to is really `<2.0.0-0`, so
+  `>=2.0.0-alpha ^1.0.0` does not match `2.0.0-alpha`. A bound you write out in
+  full (`<2.0.0`) is taken literally.
 - **Build metadata is ignored for precedence**, exactly as the spec requires;
   it is preserved by `parse`/`toString` for round-tripping.
 - **node-semver prerelease rule.** With the default (non-`includePrerelease`)
